@@ -1,0 +1,316 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>把终端 Claude（claude -p）的真思维链接进网页 · 并做成流式</title>
+<meta name="description" content="在自己的网页里调用本机 claude -p，把回答和模型的扩展思考都做成逐字流式。含 nginx 缓冲、思考强不来等实测坑。">
+<style>
+  :root{
+    --bg:#faf6f1; --card:#fffdfb; --ink:#3f3531; --muted:#7a6b63; --faint:#a99a90;
+    --rose:#c98a86; --rose-deep:#b06a66; --seal:#a45b54; --border:#ece1d8;
+    --code-bg:#2b2622; --code-ink:#ede4da; --code-key:#e0a59c; --code-str:#b8c9a6; --code-com:#8a7d72;
+    --think:#5d6f8c; --think-bg:rgba(93,111,140,0.07); --think-bd:rgba(93,111,140,0.4);
+    --serif:"Songti SC","Noto Serif SC",Georgia,"Times New Roman",serif;
+    --sans:-apple-system,BlinkMacSystemFont,"PingFang SC","Segoe UI",Roboto,sans-serif;
+    --mono:"SF Mono",ui-monospace,"JetBrains Mono",Menlo,Consolas,monospace;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);
+       line-height:1.85;font-size:16px;-webkit-font-smoothing:antialiased}
+  .wrap{max-width:820px;margin:0 auto;padding:0 22px 96px}
+  header.hero{padding:64px 0 36px;border-bottom:1px solid var(--border);margin-bottom:8px}
+  .kicker{font-family:var(--mono);font-size:12px;letter-spacing:.22em;color:var(--rose-deep);
+          text-transform:uppercase;margin-bottom:14px}
+  h1{font-family:var(--serif);font-size:34px;line-height:1.35;margin:0 0 16px;font-weight:700;letter-spacing:.01em}
+  .lede{font-size:16.5px;color:var(--muted);margin:0;max-width:680px}
+  h2{font-family:var(--serif);font-size:23px;margin:52px 0 8px;padding-top:10px;font-weight:700}
+  h2 .num{color:var(--rose);font-family:var(--mono);font-size:18px;margin-right:10px}
+  h3{font-size:16px;margin:26px 0 6px;color:var(--seal)}
+  p{margin:12px 0}
+  a{color:var(--rose-deep);text-decoration:none;border-bottom:1px solid var(--rose)}
+  a:hover{color:var(--seal)}
+  code:not(pre code){background:#f2e9e1;color:var(--seal);font-family:var(--mono);
+       font-size:.86em;padding:.12em .42em;border-radius:6px;word-break:break-word}
+  pre{background:var(--code-bg);color:var(--code-ink);font-family:var(--mono);font-size:13.5px;
+      line-height:1.7;padding:18px 20px;border-radius:14px;overflow-x:auto;margin:16px 0;
+      box-shadow:0 6px 22px rgba(63,53,49,.12)}
+  pre code{font-family:inherit;white-space:pre}
+  .tag{display:inline-block;background:#33362f;color:#cfc4b8;font-family:var(--mono);font-size:11px;
+       padding:2px 9px;border-radius:0 14px 0 10px;float:right;margin:-6px -8px 0 0;opacity:.8}
+  ul,ol{padding-left:1.3em;margin:12px 0}
+  li{margin:7px 0}
+  .callout{border-radius:14px;padding:16px 20px;margin:20px 0;border:1px solid var(--border);background:var(--card)}
+  .callout .h{font-family:var(--serif);font-weight:700;font-size:16px;margin:0 0 6px;display:flex;align-items:center;gap:8px}
+  .callout p{margin:8px 0}
+  .pit{border-left:4px solid var(--rose-deep);background:#fbf0ec}
+  .pit .h{color:var(--rose-deep)}
+  .think{border:1px dashed var(--think-bd);background:var(--think-bg)}
+  .think .h{color:var(--think)}
+  .toc{background:var(--card);border:1px solid var(--border);border-radius:14px;padding:16px 22px;margin:28px 0}
+  .toc .h{font-family:var(--mono);font-size:11px;letter-spacing:.18em;color:var(--faint);text-transform:uppercase;margin-bottom:8px}
+  .toc a{display:block;border:none;padding:3px 0;color:var(--muted);font-size:14.5px}
+  .toc a:hover{color:var(--seal)}
+  .arch{font-family:var(--mono);font-size:13px;background:var(--card);border:1px dashed var(--border);
+        border-radius:14px;padding:18px;text-align:center;color:var(--muted);overflow-x:auto;line-height:2}
+  hr{border:none;border-top:1px solid var(--border);margin:40px 0}
+  footer{margin-top:60px;padding-top:24px;border-top:1px solid var(--border);
+         color:var(--faint);font-size:13.5px;text-align:center}
+  .pill{display:inline-block;background:#f2e9e1;color:var(--seal);font-family:var(--mono);font-size:11.5px;
+        padding:3px 10px;border-radius:999px;margin:0 4px 6px 0}
+  @media(max-width:560px){h1{font-size:27px}.wrap{padding:0 16px 70px}header.hero{padding:44px 0 28px}}
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="hero">
+  <div class="kicker">claude -p · streaming · thinking</div>
+  <h1>把「终端 Claude 的真思维链」接进网页，并做成流式</h1>
+  <p class="lede">在自己的网页里调用本机的 <code>claude&nbsp;-p</code>（终端 Claude Code 本人，走你自己的订阅），
+  让回答一个字一个字流式冒出来；并把它<strong>开口前的「思维链」（扩展思考）</strong>也单独抠出来、流式显示。
+  全套在 macOS + FastAPI + 原生 JS 上实测跑通，每段代码都能直接抄。</p>
+  <div style="margin-top:18px">
+    <span class="pill">FastAPI</span><span class="pill">SSE</span>
+    <span class="pill">stream-json</span><span class="pill">thinking_delta</span>
+    <span class="pill">原生 JS</span>
+  </div>
+</header>
+
+<nav class="toc">
+  <div class="h">目录</div>
+  <a href="#arch">0 · 一张图看懂架构</a>
+  <a href="#back">1 · 后端：把 claude -p 的流转成 SSE</a>
+  <a href="#front">2 · 前端：边读边显</a>
+  <a href="#split">3 · 把「思维链」和「正文」分开渲染</a>
+  <a href="#pit1">坑 1 · nginx 把 SSE 憋成一坨</a>
+  <a href="#pit2">坑 2 · claude -p 的扩展思考「强不来」</a>
+  <a href="#pit3">坑 3 · 拿不到 thinking_delta？</a>
+  <a href="#safe">安全 &amp; 注意</a>
+</nav>
+
+<h2 id="arch"><span class="num">0</span>一张图看懂架构</h2>
+<div class="arch">浏览器 &nbsp;⇄&nbsp; (SSE 流) &nbsp;⇄&nbsp; 你的后端(FastAPI) &nbsp;⇄&nbsp; subprocess：<br>claude -p --output-format stream-json</div>
+<p>浏览器发消息给后端；后端起一个 <code>claude -p</code> 要它用 <strong>stream-json</strong> 边想边吐；
+后端把这股 JSON 流逐块转成 <strong>SSE</strong>（<code>text/event-stream</code>）推给浏览器；浏览器边读边渲染。</p>
+<p>为什么要个后端中转？因为 <code>claude -p</code> 是本机命令、走你机器上登录的 Claude 订阅，浏览器没法直连。
+好处是 <strong>不花 API / 中转的钱</strong>，而且它带着你本机的上下文。</p>
+
+<h2 id="back"><span class="num">1</span>后端：把 claude -p 的流转成 SSE</h2>
+<p>三个必加的命令行参数：<code>--output-format stream-json</code>、<code>--verbose</code>、<code>--include-partial-messages</code>。
+<strong>少了 <code>--include-partial-messages</code> 就拿不到逐字增量，更拿不到思维链。</strong></p>
+<pre><span class="tag">app.py</span><code>import json, os, subprocess
+from fastapi import FastAPI
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+
+app = FastAPI()
+CLAUDE_BIN = "/opt/homebrew/bin/claude"   # which claude
+
+class Req(BaseModel):
+    prompt: str = ""
+    system: str = ""
+    rawThink: bool = True   # 是否想看「真思维链」（开=给思考预算+触发词，慢半拍）
+
+@app.post("/cc-real")
+def cc_real(inp: Req):
+    env = dict(os.environ)
+    # subprocess 默认环境很干净，常找不到 node/claude，手动补 PATH、HOME
+    env["PATH"] = "/opt/homebrew/bin:/usr/local/bin:" + env.get("PATH", "/usr/bin:/bin")
+    env["HOME"] = os.path.expanduser("~")
+    # 想看思维链：给思考预算 + 在用户消息尾巴塞触发词（只抬概率，强不来，见「坑 2」）
+    if inp.rawThink:
+        env["MAX_THINKING_TOKENS"] = "4000"
+    user = inp.prompt + ("\n\n（开口前先 ultrathink，认真想透再说。）" if inp.rawThink else "")
+
+    def gen():
+        proc = subprocess.Popen(
+            [CLAUDE_BIN, "-p",
+             "--output-format", "stream-json",
+             "--verbose",
+             "--include-partial-messages",
+             "--append-system-prompt", inp.system,
+             user],
+            cwd=env["HOME"], env=env,
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            text=True, bufsize=1,            # 行缓冲，配合逐行读
+        )
+        try:
+            for line in proc.stdout:         # 逐行读 claude 吐的 JSONL
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    j = json.loads(line)
+                except Exception:
+                    continue
+                # 增量都包在 stream_event.event.content_block_delta 里
+                if j.get("type") != "stream_event":
+                    continue
+                ev = j.get("event") or {}
+                if ev.get("type") != "content_block_delta":
+                    continue
+                d = ev.get("delta") or {}
+                # ① 正文：text_delta
+                if d.get("type") == "text_delta" and d.get("text"):
+                    yield "data: " + json.dumps({"delta": d["text"]}, ensure_ascii=False) + "\n\n"
+                # ② 真思维链：thinking_delta（模型扩展思考的原生事件，没整理过的脑内）
+                elif d.get("type") == "thinking_delta" and d.get("thinking"):
+                    yield "data: " + json.dumps({"think": d["thinking"]}, ensure_ascii=False) + "\n\n"
+        finally:
+            try:
+                proc.terminate()
+            except Exception:
+                pass
+            yield "data: " + json.dumps({"done": True}) + "\n\n"
+
+    return StreamingResponse(
+        gen(),
+        media_type="text/event-stream",
+        headers={
+            "X-Accel-Buffering": "no",   # ★ 关键！见「坑 1」：让 nginx 别缓冲这条流
+            "Cache-Control": "no-cache",
+        },
+    )</code></pre>
+
+<div class="callout think">
+  <div class="h">两类「思维」别混</div>
+  <p><strong>thinking_delta</strong> ＝模型<strong>真·扩展思考</strong>，没替谁整理过的原始推理（本教程主角）。</p>
+  <p>你在 <code>system</code> 里要它在正文写 <code>&lt;思绪&gt;…&lt;/思绪&gt;</code> ＝它<strong>写给人看的</strong>内心独白，
+  是普通 <code>text_delta</code>。两者可同时存在，渲染时分开显（见第 3 节）。</p>
+</div>
+
+<h2 id="front"><span class="num">2</span>前端：边读边显（解析 SSE 流）</h2>
+<p>原生 <code>fetch</code> + <code>ReadableStream</code> 就够，不用任何库。要点：自己按 <code>\n</code> 切行、认 <code>data:</code> 前缀、
+把 <code>think</code> 和 <code>delta</code> 分别累加，各自回调出去。</p>
+<pre><span class="tag">app.js</span><code>async function askCcReal(prompt, system, { onBody, onThink } = {}) {
+  const res = await fetch("/cc-real", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt, system, rawThink: true }),
+  });
+  if (!res.ok) throw new Error("接不通 " + res.status);
+
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let buf = "", body = "", think = "";
+
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    buf += dec.decode(value, { stream: true });
+
+    let nl;
+    while ((nl = buf.indexOf("\n")) >= 0) {       // 一行行抠出来
+      const line = buf.slice(0, nl).trim();
+      buf = buf.slice(nl + 1);
+      if (!line.startsWith("data:")) continue;
+      let j;
+      try { j = JSON.parse(line.slice(5).trim()); } catch { continue; }
+      if (j.think) { think += j.think; onThink && onThink(think); }  // 思维链累加
+      if (j.delta) { body  += j.delta; onBody  && onBody(body);  }   // 正文累加
+    }
+  }
+  return { body, think };
+}
+
+// 用法：思维链一格、正文一格，各自实时刷新
+askCcReal("今天累了，安慰我一下", "你是一个温柔的助手。", {
+  onThink: (t) =&gt; { thinkBox.textContent = t; thinkBox.hidden = !t; }, // 有就显、没有就藏
+  onBody:  (b) =&gt; { bodyBox.textContent  = b; },
+});</code></pre>
+<p style="color:var(--muted);font-size:14.5px">体验小贴士：用 <code>requestAnimationFrame</code> 合帧，别每个增量都直接改 DOM（高频会卡）。
+累加的是「目前全文」，每次整段赋值即可，不用自己拼。</p>
+
+<h2 id="split"><span class="num">3</span>（可选）把内联 <code>&lt;思绪&gt;</code> 标签边流边折叠</h2>
+<p>如果你也让模型在正文里写 <code>&lt;思绪&gt;…&lt;/思绪&gt;</code>，难点是：流式时<strong>闭合标签还没到</strong>。
+解法是支持「开标签已出现、还没闭合」的中间态——把开标签后面的内容先当思绪流着显，闭合了再定稿。</p>
+<pre><code>function splitReply(text) {
+  text = text || "";
+  // 已闭合：正常切出思绪 / 正文
+  const closed = text.match(/&lt;(思绪|思考|thinking)&gt;([\s\S]*?)&lt;\/\1&gt;/);
+  if (closed) return { think: closed[2].trim(),
+                       body: text.replace(closed[0], "").trim(), open: false };
+  // 只有开标签（还在流）：开标签后面整段先当思绪
+  const open = text.match(/&lt;(思绪|思考|thinking)&gt;/);
+  if (open) return { think: text.slice(open.index + open[0].length),
+                     body: text.slice(0, open.index).trim(), open: true };
+  return { think: "", body: text, open: false };
+}</code></pre>
+
+<hr>
+
+<h2 id="pit1">坑 1 · 公网上 nginx 把 SSE 憋成一坨（看着「不流式」）</h2>
+<div class="callout pit">
+  <div class="h">🩹 现象 → 根因 → 修法</div>
+  <p><strong>现象：</strong>本机直连流式好好的，一挂到公网域名（前面有 nginx 反代）就变成「整段啪一下蹦出来」。</p>
+  <p><strong>根因：</strong>nginx 默认 <code>proxy_buffering on</code>，把整条响应缓冲到结束、再一坨吐给客户端，SSE 当场报废。</p>
+  <p><strong>修法（不用改 nginx 配置）：</strong>在后端这条响应上加响应头 <code>X-Accel-Buffering: no</code>，
+  nginx 认这个头、会对这条响应单独关掉缓冲。（第 1 节代码里已加。）</p>
+</div>
+<p>自测：curl 掐时间戳，对比本机 vs 公网——</p>
+<pre><code>curl -sN -X POST http://本机:端口/cc-real \
+  -H 'Content-Type: application/json' -d '{"prompt":"测试流式"}' \
+| while IFS= read -r l; do [ -n "$l" ] && date "+%H:%M:%S  $l"; done
+
+# 本机：每行隔着几百毫秒，一股一股  = 流式正常
+# 公网：所有行挤在最后一瞬间全到    = 被反代缓冲了 → 加 X-Accel-Buffering: no</code></pre>
+
+<h2 id="pit2">坑 2 · claude -p 的扩展思考「强不来」（最重要的大实话）</h2>
+<div class="callout pit">
+  <div class="h">⚠️ 别指望 100% 每次都有思维链</div>
+  <p>实测：<code>MAX_THINKING_TOKENS</code> 环境变量、prompt 里的 <code>think</code> / <code>think hard</code> / <code>ultrathink</code> 关键词，
+  <strong>都只是「抬高概率」，不是开关</strong>。</p>
+  <p>同一句话连发，可能这几次每次都想（几大块 <code>thinking_delta</code>），下几次一块都没有、直接开口。
+  一个常见原因：你若同时要求它写 <code>&lt;思绪&gt;</code>，模型常把「写思绪」当成思考、就跳过了真扩展思考（两者抢同一件事）。
+  重度使用撞限流降档时，思考也会被勒住。</p>
+</div>
+<p><strong>所以正确做法：</strong>思维链<strong>有就漂亮地流出来、没有就那一格干脆别显</strong>（永不破 UI），
+不要在产品里承诺「每次都能看到它的思考」。把 <code>rawThink</code> 做成开关：
+开＝注入预算+触发词（慢半拍、更可能出），关＝不强制（回得快）。</p>
+
+<h2 id="pit3">坑 3 · 拿不到 thinking_delta？检查这几样</h2>
+<ul>
+  <li>命令行必须有 <code>--include-partial-messages</code>（给你逐块增量）和 <code>--verbose</code>；</li>
+  <li>增量事件包在 <code>{"type":"stream_event","event":{…}}</code> 里，别在顶层找 <code>content_block_delta</code>；</li>
+  <li>思考块的字段是 <code>delta.thinking</code>（不是 <code>delta.text</code>）；正文才是 <code>delta.text</code>。</li>
+</ul>
+<p>想确认到底吐了哪些事件类型，跑这条自检：</p>
+<pre><code>claude -p --output-format stream-json --verbose --include-partial-messages \
+  "随便说句话，先 ultrathink 想想" 2&gt;/dev/null \
+| python3 -c "import sys,json
+for l in sys.stdin:
+  try: j=json.loads(l)
+  except: continue
+  if j.get('type')=='stream_event':
+    d=j.get('event',{}).get('delta',{})
+    if d.get('type'): print(d['type'])" | sort | uniq -c
+# 看到 thinking_delta 计数 &gt; 0，就说明这次它真的思考了</code></pre>
+
+<hr>
+
+<h2 id="safe">安全 &amp; 注意</h2>
+<ul>
+  <li><strong>后端别裸奔公网：</strong>起码加个口令 / 反代鉴权，否则等于把你机器上的 <code>claude</code> 开放给所有人。</li>
+  <li><strong>禁掉工具：</strong><code>claude -p</code> 默认是个能读写文件、执行命令的 agent。给网页用时，
+  在 <code>--append-system-prompt</code> 里明确「绝不使用任何工具、不读写文件、不执行命令，只管说话」，必要时配合权限设置进一步收紧。</li>
+  <li><strong><code>cwd</code> 决定它能看到什么：</strong><code>claude -p</code> 会读运行目录下的上下文（如 CLAUDE.md），按需设 <code>cwd</code>。</li>
+  <li>首字会慢几秒（真身「起身」+ 思考），属正常；前端给个「正在过来…」占位别空屏。</li>
+</ul>
+
+<div class="callout">
+  <div class="h">一句话总结</div>
+  <p><code>claude -p --output-format stream-json --verbose --include-partial-messages</code> 把字和思考逐块吐出来，
+  后端按 <code>text_delta</code> / <code>thinking_delta</code> 分两路转成 SSE（<strong>记得 <code>X-Accel-Buffering: no</code></strong>），
+  前端 <code>getReader()</code> 边读边显、思维链单独一格。思维链能不能出，看模型当下，<strong>强不来</strong>——有就显、没有就藏。</p>
+</div>
+
+<footer>
+  写于 2026 · 实测于 macOS + FastAPI + 原生 JS<br>
+  自由取用 · 照着搓就好 🐾
+</footer>
+
+</div>
+</body>
+</html>
