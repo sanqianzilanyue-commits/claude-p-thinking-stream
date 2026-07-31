@@ -1,6 +1,6 @@
 # 把「终端 Claude（`claude -p`）的真思维链」接进网页，并做成流式
 
-**作者 · 离**　｜　🔗 在线预览（GitHub Pages）：<https://sanqianzilanyue-commits.github.io/claude-p-thinking-stream/>
+**作者 · 离**　｜　🔗 在线预览（GitHub Pages）：<https://sanqianzilanyue.github.io/claude-p-thinking-stream/>
 
 > 目标：在自己的网页里调用本机的 `claude -p`（终端 Claude Code 本人，走你自己的 Claude 订阅），
 > 让它的回答**一个字一个字流式**冒出来；并且把它**开口前的「思维链」（扩展思考）**也单独抠出来、流式显示。
